@@ -1,0 +1,8 @@
+.DS_Store
+__pycache__/
+*.pyc
+*.pyo
+
+# 下载的资料不随仓库发布
+参考文献资料/
+cnki_pdfs/
