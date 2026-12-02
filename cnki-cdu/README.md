@@ -67,16 +67,19 @@ python3 <脚本> doctor
 python3 <脚本> install-extension          # 推荐的浏览器后端
 python3 <脚本> login                      # 扩展已连接时打开日常浏览器；否则打开 Playwright 窗口
 python3 <脚本> search "两轮自平衡 模糊控制" --limit 10
-python3 <脚本> download "<知网文章URL>"
 python3 <脚本> batch "两轮自平衡 模糊控制" --limit 3
 python3 <脚本> cover "自动控制原理 胡寿松"
 python3 <脚本> shot "<摘要页URL>" --name "作者_年份_题名"
 python3 <脚本> organize
-python3 <脚本> selftest
+python3 <脚本> selftest                   # 不连网的脚本自检
 ```
 
-若走 Playwright 兜底，再使用 `uvx --with playwright python <脚本>`。
-首次还需要：`uvx --with playwright python -m playwright install chromium`。
+若走 Playwright 兜底，再使用：
+
+```bash
+uvx --with playwright python <脚本> login
+# 首次还需要：uvx --with playwright python -m playwright install chromium
+```
 
 Windows 把 `python3` 写成 `python`，把 `~` 写成 `%USERPROFILE%`。
 
@@ -84,11 +87,45 @@ Windows 把 `python3` 写成 `python`，把 `~` 写成 `%USERPROFILE%`。
 
 ```
 参考文献资料/
-├── 01_图书类/        # 封面_书名_作者.jpg
-├── 02_中文论文/      # 中文 PDF
-├── 03_外文论文/      # 外文 PDF
-├── 04_摘要截图/      # 截图_*.png
+├── 01_图书类/
+├── 02_中文论文/
+├── 03_外文论文/
+├── 04_摘要截图/
 └── 资料清单.md
 ```
 
-登录、PDF 按钮和外文出版社的细节见 [`SKILL.md`](SKILL.md) 与 [`references/workflow.md`](references/workflow.md)。
+## 常见问题
+
+| 问题 | 处理 |
+|---|---|
+| 只装了技能，检索/下载失败 | 正常。先 `doctor`，再装 Kimi 扩展或 Playwright，并在对应浏览器登录知网 |
+| 扩展显示未连接 | 确认浏览器已装 Kimi 扩展，运行 `kimi-webbridge start`，重试 `doctor` |
+| `doctor` 说找不到 Playwright | 走 Kimi 主路径时可以忽略；只有扩展不可用时才需要它 |
+| 下载提示“未找到 PDF 下载按钮” | 确认知网显示「成都大学」；校内 IP / 校外 CARSI；不在订购范围的用 `shot` |
+| 封面找不到 | 换关键词（书名 + 作者），或给豆瓣图书页 URL 用 `shot` |
+| 资料放哪了 | 默认 `./参考文献资料/`；`--out` 可改，`organize` 可重新整理 |
+
+## 使用须知
+
+- 学校订购资源仅供本人学习科研使用，账号请勿共享，请勿批量导出或公开传播。
+- 只走学校订购、OA、作者/机构仓库等授权渠道；不要使用 Sci-Hub 等非授权来源。
+- 不要高频抓取：单次批量建议 ≤10 篇，间隔 2 秒以上。
+
+## 目录结构
+
+```
+cnki-cdu/
+├── SKILL.md                  # 技能主文件（工作流）
+├── README.md                 # 本文件
+├── references/
+│   ├── onboarding.md         # 同学版准备指引
+│   ├── workflow.md           # 技术细节、封面/截图策略、Zotero 格式
+│   └── usage-guide.md        # 文献到手之后：怎么读、怎么引
+└── scripts/
+    ├── cnki_cdu.py           # 检索/下载/封面/截图/归档
+    └── zotero_attach.py      # 挂 Zotero 附件（仅用户明确要求时使用）
+```
+
+## License
+
+MIT。完整文本在仓库根目录 [LICENSE](../LICENSE)。
