@@ -23,6 +23,8 @@ https://kns.cnki.net/kns8s/defaultresult/index?kw=<URL编码的关键词>
 
 检索优先走 **Kimi 浏览器扩展**（日常 Edge/Chrome 已登录成都大学），页面是动态
 渲染的，导航后轮询结果（最多约 25 秒）。扩展没连上时自动退回 Playwright 持久化配置。
+两个后端都不可用时，脚本应明确提示安装扩展或 Playwright，而不是只报导入错误。
+检索不能只靠 Python 标准库：知网结果页是动态渲染的。
 
 ## 2. 下载（默认：Kimi 扩展 + 真实浏览器）
 
@@ -58,23 +60,25 @@ https://kns.cnki.net/kns8s/defaultresult/index?kw=<URL编码的关键词>
    设置了“每次询问保存位置”，脚本会给出提示。
 
 **兜底做法（Playwright）**：扩展不可用时才用，代码见
-`cnki_cdu.py` 的 `download_via_playwright()`：
-```python
-with page.expect_download(timeout=90000) as d:
-    page.click("#pdfDown")
-d.value.save_as(dest)
-```
+`cnki_cdu.py` 的 `download_via_playwright()`。要点击可见的「PDF下载」
+（期刊页 `#pdfDown`，硕博论文页是 `a.cajDown` 里的「PDF下载」），不要只点 `#pdfDown`，也不要点 CAJ。
+
 注意：
-- 直接 `fetch(#pdfDown.href)` 会因跨域/CORS 失败。
+- 直接 `fetch(按钮.href)` 会因跨域/CORS 失败。
 - 直接导航到 `bar.cnki.net` 会报“来源应用不正确(01)”，必须由页面点击触发。
 - Playwright 需要独立浏览器配置 `~/.cnki-cdu/profile`，且部分网络环境下
   `Page.goto` 会超时——所以它只作兜底，不作为同学的主路径。
-- 登录态：校内走 IP 登录；校外走 CARSI 统一认证：
+- 登录态必须发生在当前后端使用的浏览器里：
+  - Kimi 路径：在日常 Edge/Chrome 登录；`login` 在扩展已连接时应打开日常浏览器。
+  - Playwright 路径：必须运行 `login`，登录态只保存在 `~/.cnki-cdu/profile`，
+    不会写回日常浏览器。
+  - 校内走 IP 登录；校外走 CARSI 统一认证：
   `https://fsso.cnki.net/Shibboleth.sso/Login?entityID=https://idp.cdu.edu.cn/idp/shibboleth&target=https://fsso.cnki.net/secure/default.aspx`
-  （即 `cnki_cdu.py login` 打开的页面）。入口页：
-  `https://lib.cdu.edu.cn/info/1055/1254.htm`
+  入口页：`https://lib.cdu.edu.cn/info/1055/1254.htm`
 - 知网建议文件名有时是 URL 编码的，Playwright 兜底下载后要
   `urllib.parse.unquote`。
+- 不要用 `uvx --from cnki-mcp` 跑本脚本。需要 Playwright 时用
+  `uvx --with playwright python cnki_cdu.py ...`。
 
 ## 3. 书籍封面（豆瓣）
 

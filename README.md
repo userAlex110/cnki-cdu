@@ -28,22 +28,22 @@
 ## 安装（Claude Code）
 
 ```bash
-git clone https://github.com/userAlex110/ai-skills.git
-bash ai-skills/install.sh        # macOS / Linux
+git clone https://github.com/userAlex110/cnki-cdu.git
+bash cnki-cdu/install.sh        # macOS / Linux
 ```
 
 ```powershell
 # Windows PowerShell
-git clone https://github.com/userAlex110/ai-skills.git
-.\ai-skills\install.ps1
+git clone https://github.com/userAlex110/cnki-cdu.git
+.\cnki-cdu\install.ps1
 ```
 
-脚本会把每个技能复制到 `~/.claude/skills/`（Windows 为
-`%USERPROFILE%\.claude\skills\`）。重启 Claude Code 即生效。
+脚本会自动识别本机客户端（Claude Code、Cursor、Codex、OpenCode），
+把技能复制到对应的个人技能目录。重新打开客户端后生效。
 
 ## 使用（任何 AI）
 
-1. 把仓库链接发给 AI：`https://github.com/userAlex110/ai-skills`
+1. 把仓库链接发给 AI：`https://github.com/userAlex110/cnki-cdu`
 2. 说：
 
    > 请阅读仓库里的 cnki-cdu/SKILL.md，按它的说明帮我下载论文。
@@ -54,7 +54,7 @@ AI 会照 SKILL.md 执行：安装 Kimi 浏览器扩展 → 登录知网 → 检
 ## 目录结构
 
 ```
-ai-skills/
+cnki-cdu/
 ├── cnki-cdu/          # 知网检索下载技能
 │   ├── SKILL.md       # 技能主文件（AI 读这个）
 │   ├── README.md      # 技能说明

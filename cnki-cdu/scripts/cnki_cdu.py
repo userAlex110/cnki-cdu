@@ -13,11 +13,13 @@
   shot      打开页面截图（PDF 拿不到时的兜底）
   organize  把资料按类别归档（图书类/中文论文/外文论文/摘要截图）并生成清单
 
-运行方式（任选其一）：
-  uvx --from cnki-mcp python cnki_cdu.py <命令>    # 自带 Playwright，免安装
-  python3 cnki_cdu.py <命令>                       # 需要本机已装 playwright
+运行方式：
+  python3 cnki_cdu.py <命令>                       # Kimi 主路径、封面、整理都够用
+  uvx --with playwright python cnki_cdu.py <命令>  # 仅 Playwright 兜底时需要
 
-检索/封面/整理只依赖 Python 标准库；下载 PDF 与 Playwright 兜底截图才需要 Playwright。
+不要使用 uvx --from cnki-mcp（那是另一个第三方项目）。
+organize 和多数 cover 只依赖 Python 标准库。
+search / download / shot 需要 Kimi 浏览器扩展或 Playwright：知网结果页是动态渲染的。
 """
 import argparse
 import json
@@ -173,6 +175,25 @@ def wb_alive():
         return False
 
 
+def _playwright_missing(action):
+    return RuntimeError(
+        "%s 需要浏览器后端，当前既没有连上 Kimi 浏览器扩展，也没有可用的 Playwright。\n"
+        "  推荐（复用日常 Edge/Chrome 里已登录的知网身份）：\n"
+        "    python3 <脚本> install-extension\n"
+        "    在商店装好扩展后运行 doctor，确认「已连接」\n"
+        "  或者安装 Playwright 兜底（独立登录态，需再运行 login）：\n"
+        "    uvx --with playwright python -m playwright install chromium"
+        % action
+    )
+
+
+def _need_playwright(action="该操作"):
+    try:
+        return _playwright()
+    except ImportError:
+        raise _playwright_missing(action)
+
+
 def eval_js(code, session=SESSION, timeout=90):
     res = wb("evaluate", {"code": code}, timeout=timeout, session=session)
     if isinstance(res, dict) and "value" in res:
@@ -217,6 +238,27 @@ def search_playwright(query, limit, headless=False):
 
 
 # ---------------------------------------------------------------- 下载（优先 Kimi 扩展 + 真实浏览器）
+
+def _no_pdf_hint(body, via):
+    if via == "webbridge":
+        login_hint = (
+            "  请在日常 Edge/Chrome 里登录知网后再试（扩展已连接时运行 login "
+            "会打开日常浏览器，而不是 Playwright）。"
+        )
+    else:
+        login_hint = (
+            "  校外：先运行 login，在 Playwright 窗口里完成 CARSI 认证"
+            "（这套登录态只保存在 ~/.cnki-cdu/profile）。"
+        )
+    return (
+        "未找到 PDF 下载按钮：可能未登录或无权限。\n"
+        "  校内：用校园网访问 https://www.cnki.net/，弹窗点“IP登录”后重试\n"
+        "%s\n"
+        "  入口页：%s\n"
+        "  也可能该文献不在学校订购范围内（付费页）。\n"
+        "  页面摘录：%s" % (login_hint, LIB_ENTRY, body)
+    )
+
 
 class NoPdfButton(RuntimeError):
     """文章页没有 PDF 按钮：未登录/无权限。不做 Playwright 兜底。"""
@@ -364,14 +406,7 @@ def download_via_webbridge(url, out_dir, name=None):
             break
     if not pos_raw:
         body = eval_js("document.body.innerText.slice(0, 300)", session=SESSION_DL) or ""
-        raise NoPdfButton(
-            "未找到 PDF 下载按钮：可能未登录或无权限。\n"
-            "  校内：用校园网访问 https://www.cnki.net/，弹窗点“IP登录”后重试\n"
-            "  校外：先运行 login 走 CARSI 统一认证\n"
-            "  入口页：%s\n"
-            "  也可能该文献不在学校订购范围内（付费页）。\n"
-            "  页面摘录：%s" % (LIB_ENTRY, body)
-        )
+        raise NoPdfButton(_no_pdf_hint(body, "webbridge"))
 
     pos = json.loads(pos_raw)
     _trusted_click(pos["x"], pos["y"])
@@ -398,29 +433,58 @@ def download_via_webbridge(url, out_dir, name=None):
     return str(dest)
 
 
+def _playwright_pdf_button(page, wait=25):
+    """返回可见的「PDF下载」按钮（期刊 #pdfDown，硕博 a.cajDown）；找不到则 (None, 页面摘录)。"""
+    deadline = time.time() + wait
+    selector = '#pdfDown, a.cajDown, a[href*="bar.cnki.net/bar/download"]'
+    last_body = ""
+    while time.time() < deadline:
+        loc = page.locator(selector)
+        try:
+            n = loc.count()
+        except Exception:
+            n = 0
+        for i in range(n):
+            el = loc.nth(i)
+            try:
+                if not el.is_visible():
+                    continue
+                text = (el.inner_text() or "").strip()
+            except Exception:
+                continue
+            if re.search(r"PDF\s*下载", text) or (
+                re.search(r"PDF", text) and re.search(r"下载", text)
+            ):
+                return el, ""
+        try:
+            last_body = page.inner_text("body")[:300]
+        except Exception:
+            last_body = ""
+        page.wait_for_timeout(1000)
+    return None, last_body
+
+
 def download_via_playwright(url, out_dir, name=None, headless=False):
     out_dir = Path(out_dir).expanduser()
     out_dir.mkdir(parents=True, exist_ok=True)
-    with _playwright() as p:
+    with _need_playwright("下载 PDF") as p:
         ctx = p.chromium.launch_persistent_context(
             str(PROFILE), headless=headless, accept_downloads=True
         )
         page = ctx.new_page()
         page.goto(url, wait_until="domcontentloaded", timeout=60000)
-        page.wait_for_timeout(3000)
-        if page.locator("#pdfDown").count() == 0:
-            body = page.inner_text("body")[:300]
+        page.wait_for_timeout(1000)
+        button, body = _playwright_pdf_button(page)
+        if button is None:
+            if not body:
+                try:
+                    body = page.inner_text("body")[:300]
+                except Exception:
+                    body = ""
             ctx.close()
-            raise NoPdfButton(
-                "未找到 PDF 下载按钮：可能未登录或无权限。\n"
-                "  校内：用校园网访问 https://www.cnki.net/，弹窗点“IP登录”后重试\n"
-                "  校外：先运行 login 走 CARSI 统一认证\n"
-                "  入口页：%s\n"
-                "  也可能该文献不在学校订购范围内（付费页）。\n"
-                "  页面摘录：%s" % (LIB_ENTRY, body)
-            )
+            raise NoPdfButton(_no_pdf_hint(body, "playwright"))
         with page.expect_download(timeout=90000) as d:
-            page.click("#pdfDown")
+            button.click()
         dl = d.value
         filename = name or dl.suggested_filename or "cnki_paper.pdf"
         filename = urllib.parse.unquote(filename)
@@ -634,39 +698,49 @@ def cmd_doctor(deep=False):
     ok = True
     _log("== CNKI-CDU 自检 ==\n")
 
-    # 1) Kimi 浏览器扩展
+    # 1) Kimi 浏览器扩展（推荐，但不是唯一路径）
+    kimi_ok = False
     try:
         wb("list_tabs", {}, timeout=6)
-        _log("[OK] Kimi 浏览器扩展：已连接（检索 / 截图可用）")
+        kimi_ok = True
+        _log("[OK] Kimi 浏览器扩展：已连接（检索 / 下载 / 截图可走日常浏览器）")
     except RuntimeError as e:
-        ok = False
         msg = str(e)
         if "extension_not_connected" in msg:
-            _log("[!!] Kimi 浏览器扩展：本地服务正常，但浏览器扩展未连接")
-            _log("     1) 运行 `install-extension` 直接打开扩展商店（自动识别 Edge/Chrome）")
-            _log("     2) 或手动打开：%s" % EXTENSION_URL)
-            _log("     3) 装好后重跑本命令")
+            _log("[..] Kimi 浏览器扩展：本地服务正常，但浏览器扩展未连接")
+            _log("     推荐：运行 `install-extension` 打开扩展商店（自动识别 Edge/Chrome）")
+            _log("     或手动打开：%s" % EXTENSION_URL)
         else:
-            _log("[!!] Kimi 浏览器扩展：连不上本地服务（%s）" % WB)
-            _log("     1) 运行 `install-extension`，按提示在 Edge/Chrome 装扩展")
-            _log("     2) 官网安装本地桥接服务：%s" % EXTENSION_URL)
-            _log("     3) 启动：kimi-webbridge start")
+            _log("[..] Kimi 浏览器扩展：连不上本地服务（%s）" % WB)
+            _log("     推荐：运行 `install-extension`，按提示在 Edge/Chrome 装扩展")
+            _log("     官网：%s" % EXTENSION_URL)
+            _log("     启动：kimi-webbridge start")
             _log("        macOS/Linux：~/.kimi-webbridge/bin/kimi-webbridge start")
             _log("        Windows：%USERPROFILE%\\.kimi-webbridge\\bin\\kimi-webbridge.exe start")
 
-    # 2) Playwright（可选：仅 Kimi 扩展失效时兜底）
+    # 2) Playwright（Kimi 不可用时的完整备选路径）
+    pw_ok = False
     try:
         from playwright.sync_api import sync_playwright
         with sync_playwright() as p:
             exe = Path(p.chromium.executable_path)
         if exe.exists():
-            _log("[OK] Playwright + Chromium：可用（扩展失效时可兜底）")
+            pw_ok = True
+            _log("[OK] Playwright + Chromium：可用（扩展未连接时可走这条路径，需先 login）")
         else:
-            _log("[..] Playwright 已装，但 Chromium 未安装（可选；下载默认走浏览器）")
+            _log("[..] Playwright 已装，但 Chromium 未安装（Kimi 主路径不需要它）")
+            _log("     需要兜底时：uvx --with playwright python -m playwright install chromium")
     except ImportError:
-        _log("[..] 未找到 Playwright（可选：下载默认走 Kimi 扩展，不需要它）")
+        _log("[..] 未找到 Playwright（走 Kimi 主路径时不需要它）")
     except Exception as e:
-        _log("[..] Playwright 检查失败（可选，不影响主流程）：%s" % e)
+        _log("[..] Playwright 检查失败：%s" % e)
+
+    if not kimi_ok and not pw_ok:
+        ok = False
+        _log("[!!] 还没有可用的浏览器后端。检索/下载/截图前请先装 Kimi 扩展或 Playwright。")
+        _log("     只做 organize 或多数 cover 可以现在就开始，不必装后端。")
+    elif not kimi_ok and pw_ok:
+        _log("[..] 未连接 Kimi 扩展，但 Playwright 可用：检索/下载将走独立配置，请先运行 login。")
 
     # 3) 下载专用浏览器配置
     cookies = PROFILE / "Default" / "Cookies"
@@ -692,7 +766,7 @@ def cmd_doctor(deep=False):
                 _log("[warn] 扩展检查失败：%s" % e)
         if not body:
             try:
-                with _playwright() as p:
+                with _need_playwright("深度自检") as p:
                     ctx = p.chromium.launch_persistent_context(str(PROFILE), headless=True)
                     page = ctx.new_page()
                     page.goto(
@@ -714,7 +788,7 @@ def cmd_doctor(deep=False):
                 ok = False
                 _log("[!!] 知网登录态：未检测到“成都大学”")
                 _log("     校内：用校园网访问 https://www.cnki.net/，弹窗点“IP登录”")
-                _log("     校外：运行 login 走 CARSI 统一认证")
+                _log("     校外：在当前后端使用的浏览器里走 CARSI；可运行 login")
                 _log("     入口页：%s" % LIB_ENTRY)
 
     _log("\n结论：%s" % ("一切就绪，可以开始检索/下载了。" if ok else "还有项目需要处理，按上面的提示操作即可。"))
@@ -722,20 +796,27 @@ def cmd_doctor(deep=False):
 
 
 def cmd_login():
+    if wb_alive():
+        wb("navigate", {"url": CARSI_LOGIN, "newTab": True, "group_title": "CNKI 登录"})
+        _log("已在日常浏览器中打开知网 CARSI 登录页。")
+        _log("  · 校外：选择“成都大学”，用学校统一身份认证账号登录；")
+        _log("  · 校内：也可改打开 https://www.cnki.net/，弹窗点“IP登录”。")
+        _log("  登录态会留在你日常的 Edge/Chrome 里。页面顶部出现「成都大学」即可。")
+        _log("  入口页：%s" % LIB_ENTRY)
+        return
     PROFILE.mkdir(parents=True, exist_ok=True)
-    with _playwright() as p:
+    with _need_playwright("login") as p:
         ctx = p.chromium.launch_persistent_context(str(PROFILE), headless=False)
         page = ctx.new_page()
         page.goto(CARSI_LOGIN, wait_until="domcontentloaded", timeout=60000)
-        _log("已打开知网登录页（弹出的浏览器窗口）：")
+        _log("已打开 Playwright 登录窗口（这不是你日常的浏览器）：")
         _log("  · 校外：选择“成都大学”，用学校统一身份认证账号登录；")
         _log("  · 校内：也可直接打开 https://www.cnki.net/，弹窗点“IP登录”。")
-        _log("登录成功后回到终端按回车，登录态会保存在：%s" % PROFILE)
+        _log("登录成功后回到终端按回车。登录态只保存在：%s" % PROFILE)
+        _log("这套登录态不会写回你日常的 Edge/Chrome。")
         input()
         ctx.close()
 
-
-# ---------------------------------------------------------------- 书籍封面（豆瓣）
 
 def _douban_size(url, size="l"):
     """把豆瓣封面图升到指定尺寸：/view/subject/s/public/xxx.jpg -> /l/public/xxx.jpg"""
@@ -1002,7 +1083,7 @@ def cmd_shot(url, out=None, name=None, full=False, selector=None, wait=8, headle
         return str(dest)
 
     args = {"headless": headless}
-    with _playwright() as p:
+    with _need_playwright("截图") as p:
         ctx = p.chromium.launch_persistent_context(str(PROFILE), **args)
         page = ctx.new_page()
         page.goto(url, wait_until="domcontentloaded", timeout=60000)
@@ -1088,7 +1169,7 @@ def cmd_organize(root=None, dry=False):
         "",
         "- 图书类只放封面；论文正文 PDF 在 02/03；付费拿不到的摘要截图在 04。",
         "- 重跑 `organize` 会重新整理并刷新本清单，不会重复移动已归档文件。",
-        "- 之后可以把这些文件按条目挂到 Zotero（见 references/workflow.md）。",
+        "- 仅当需要时，再把这些文件按条目挂到 Zotero（见 references/workflow.md）。",
         "",
     ]
 
@@ -1108,6 +1189,60 @@ def cmd_organize(root=None, dry=False):
     return str(manifest)
 
 
+# ---------------------------------------------------------------- 离线自检
+
+def cmd_selftest():
+    """不访问网络、不启动浏览器，验证文件名、分类和归档逻辑。"""
+    import tempfile
+
+    failed = []
+
+    def check(name, cond, detail=""):
+        if cond:
+            _log("[OK] %s" % name)
+        else:
+            failed.append(name)
+            _log("[FAIL] %s %s" % (name, detail))
+
+    check("safe_name 非法字符", _safe_name('a/b:c*d?.pdf') == "a_b_c_d_.pdf")
+    check("safe_name 保留名", _safe_name("CON.txt") == "_CON.txt")
+    check("safe_name 结尾点", _safe_name("论文.") == "论文")
+    check("has_cjk 中文", _has_cjk("模糊控制.pdf") is True)
+    check("has_cjk 英文", _has_cjk("control.pdf") is False)
+    check("classify 中文 PDF", classify_file(Path("模糊控制_张三.pdf")) == CAT_CN)
+    check("classify 英文 PDF", classify_file(Path("fuzzy_control.pdf")) == CAT_EN)
+    check("classify 封面", classify_file(Path("封面_自动控制原理.jpg")) == CAT_BOOK)
+    check("classify 截图", classify_file(Path("截图_摘要.png")) == CAT_SHOT)
+    check("classify 其他", classify_file(Path("notes.md")) is None)
+    check(
+        "douban 尺寸升级",
+        _douban_size("https://img3.doubanio.com/view/subject/s/public/s123.jpg")
+        == "https://img3.doubanio.com/view/subject/l/public/s123.jpg",
+    )
+
+    tmp = Path(tempfile.mkdtemp(prefix="cnki-cdu-selftest-"))
+    try:
+        (tmp / "模糊控制.pdf").write_bytes(b"%PDF-1.4 test")
+        (tmp / "fuzzy.pdf").write_bytes(b"%PDF-1.4 test")
+        (tmp / "封面_教材.jpg").write_bytes(b"\xff\xd8\xff")
+        (tmp / "摘要.png").write_bytes(b"\x89PNG")
+        (tmp / "readme.txt").write_text("x", encoding="utf-8")
+        cmd_organize(str(tmp), dry=False)
+        check("organize 中文论文", (tmp / CAT_CN / "模糊控制.pdf").exists())
+        check("organize 外文论文", (tmp / CAT_EN / "fuzzy.pdf").exists())
+        check("organize 书封", (tmp / CAT_BOOK / "封面_教材.jpg").exists())
+        check("organize 截图", (tmp / CAT_SHOT / "摘要.png").exists())
+        check("organize 清单", (tmp / "资料清单.md").exists())
+        check("organize 跳过 txt", (tmp / "readme.txt").exists())
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    if failed:
+        raise RuntimeError("selftest 失败：%s" % ", ".join(failed))
+    _log("\n结论：离线自检全部通过。")
+    return 0
+
+
 # ---------------------------------------------------------------- CLI
 
 def main(argv=None):
@@ -1120,12 +1255,13 @@ def main(argv=None):
     ap = argparse.ArgumentParser(
         prog="cnki_cdu.py",
         description="CNKI-CDU：知网检索/下载 + 书籍封面 + 截图兜底 + 资料归档（成都大学）",
-        epilog="第一次使用先运行 doctor 自检；校外下载前运行 login。",
+        epilog="第一次使用先运行 doctor 自检；检索/下载需要 Kimi 扩展或 Playwright。",
     )
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     p_doc = sub.add_parser("doctor", help="环境自检（扩展 / Playwright / 登录态）")
-    p_doc.add_argument("--deep", action="store_true", help="额外检查知网登录态（会启动无头浏览器，约 30 秒）")
+    p_doc.add_argument("--deep", action="store_true",
+                       help="额外检查知网登录态（优先走已连接的 Kimi 扩展，约 10 秒；否则才启动无头 Playwright）")
 
     p_ext = sub.add_parser("install-extension",
                            help="自动安装 Kimi 浏览器扩展（运行官方安装脚本）")
@@ -1173,6 +1309,8 @@ def main(argv=None):
     p_org.add_argument("--root", default=None, help="资料根目录（默认 ./参考文献资料）")
     p_org.add_argument("--dry-run", action="store_true", help="只预览，不移动文件")
 
+    sub.add_parser("selftest", help="不连网、不启动浏览器的脚本自检")
+
     a = ap.parse_args(argv)
 
     try:
@@ -1182,15 +1320,25 @@ def main(argv=None):
             sys.exit(cmd_install_extension(a.dry_run, a.store_only, a.browser))
         if a.cmd == "login":
             cmd_login()
+        elif a.cmd == "selftest":
+            cmd_selftest()
         elif a.cmd == "search":
-            rows = search_playwright(a.query, a.limit) if (a.playwright or not wb_alive()) \
-                else search_webridge(a.query, a.limit)
+            use_pw = a.playwright or not wb_alive()
+            if use_pw:
+                _need_playwright("检索")
+                rows = search_playwright(a.query, a.limit)
+            else:
+                rows = search_webridge(a.query, a.limit)
             print(json.dumps(rows, ensure_ascii=False, indent=2))
         elif a.cmd == "download":
             print(download(a.url, a.out or (WORKSPACE / CAT_CN), a.name, a.headless))
         elif a.cmd == "batch":
-            rows = search_playwright(a.query, a.limit) if (a.playwright or not wb_alive()) \
-                else search_webridge(a.query, a.limit)
+            use_pw = a.playwright or not wb_alive()
+            if use_pw:
+                _need_playwright("批量下载")
+                rows = search_playwright(a.query, a.limit)
+            else:
+                rows = search_webridge(a.query, a.limit)
             out = a.out or (WORKSPACE / CAT_CN)
             done, failed = 0, 0
             for i, r in enumerate(rows, 1):

@@ -3,7 +3,7 @@
 """把本地文件作为“存储附件”挂到 Zotero 条目（Zotero 本地 API）。
 
 用法：
-  uvx --from cnki-mcp python zotero_attach.py --parent <条目key> --file ./paper.pdf --title "Full Text PDF"
+  python3 zotero_attach.py --parent <条目key> --file ./paper.pdf --title "Full Text PDF"
 """
 import argparse
 import hashlib
